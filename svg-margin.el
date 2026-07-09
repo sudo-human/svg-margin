@@ -395,6 +395,40 @@ A cell whose draw signals is skipped so one bad indicator cannot blank the line.
                            (and (plist-get ind :menu) "right-click for menu")))))
     (and parts (string-join parts "  ·  "))))
 
+(defvar-local svg-margin--area-syms nil
+  "Hash (NAME string -> uninterned symbol) memoizing this render's area ids.")
+(defvar-local svg-margin--area-syms-prev nil
+  "The previous render's `svg-margin--area-syms', consulted to reuse survivors.")
+
+(defun svg-margin--area-rotate ()
+  "Start a fresh area-id generation, retiring the prior one.
+Move the current NAME->symbol table aside as the previous generation and begin
+an empty current one.  A cell that reappears this render reuses its symbol from
+the retired table (so its composite image stays `equal' and the image cache
+hits); a cell that does not reappear is left only in the retired table, dropped
+at the next rotation and garbage-collected.  See `svg-margin--area-id'."
+  (setq svg-margin--area-syms-prev svg-margin--area-syms
+        svg-margin--area-syms (make-hash-table :test 'equal)))
+
+(defun svg-margin--area-id (name)
+  "Return a stable UNINTERNED symbol named NAME for use as an image map area id.
+The same cell reuses its symbol across renders, so the composite image stays
+`equal' to the previous render's and Emacs's image cache reuses it rather than
+retaining a fresh copy for `image-cache-eviction-delay'.  Because the symbol is
+uninterned and only held via the per-render tables, once a cell stops being
+drawn its id becomes unreferenced and is garbage-collected -- so a long editing
+session (positions churning as text is inserted/deleted) does not accumulate
+ids.  See `svg-margin--area-rotate', which bounds the live set to the cells of
+the last two renders."
+  (unless svg-margin--area-syms
+    (setq svg-margin--area-syms (make-hash-table :test 'equal)))
+  (or (gethash name svg-margin--area-syms)
+      (puthash name
+               (or (and svg-margin--area-syms-prev
+                        (gethash name svg-margin--area-syms-prev))
+                   (make-symbol name))
+               svg-margin--area-syms)))
+
 (defun svg-margin--cell-area (ind x cw h pos side col)
   "Return an image map hot-spot for IND drawn at X (width CW, height H).
 POS, SIDE and COL identify the cell; its `help-echo' is tagged with
@@ -418,13 +452,18 @@ not consulted (the area id becomes an event prefix)."
       (put-text-property 0 (length eh) 'svg-margin-cell (list (current-buffer) pos side col) eh)
       (setq props (append props (list 'help-echo eh))))
     (when props
-      ;; A GLOBALLY-unique area id (per pos/side/col).  If two hot-spots in
+      ;; A per-cell area id (unique per pos/side/col).  If two hot-spots in
       ;; different line images shared an id (e.g. same-type indicators sit in
       ;; the same column), Emacs's mouse-highlight would treat them as one and
       ;; not re-fire help-echo when moving between them -- breaking hover
-      ;; tracking.  Uninterned so it does not accumulate in the obarray.
+      ;; tracking.  It must be a symbol (Emacs composes the click event by
+      ;; combining the id with the mouse event, e.g. [ID mouse-1]) that is the
+      ;; SAME across renders of the same cell (or the image would never be
+      ;; `equal' and the image cache would retain a copy per render), yet must
+      ;; not accumulate.  `svg-margin--area-id' returns a memoized UNINTERNED
+      ;; symbol that satisfies all three (see there).
       (list (cons 'rect (cons (cons x 0) (cons (+ x cw) h)))
-            (make-symbol (format "svg-margin-area-%d-%s-%d" pos side col))
+            (svg-margin--area-id (format "svg-margin-area-%d-%s-%d" pos side col))
             props))))
 
 ;;;; Text renderer (built-in margin, no image)
@@ -787,6 +826,10 @@ A no-op when the current `svg-margin-renderer' cannot draw on this frame -- the
           (save-restriction
             (widen)
             (svg-margin--clear)
+            ;; Begin a fresh area-id generation: cells still present reuse their
+            ;; symbol (image-cache hits), departed cells' ids fall out of scope
+            ;; and are collected (see `svg-margin--area-id').
+            (svg-margin--area-rotate)
             ;; Size cells from the DISPLAYING WINDOW's font rather than the
             ;; frame's canonical font, so indicators track `text-scale-mode' (a
             ;; buffer-local face remap the frame metrics do not see); fall back

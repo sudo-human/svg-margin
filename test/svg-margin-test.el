@@ -411,6 +411,56 @@ Runs in batch, where `display-graphic-p' is nil (like a terminal)."
 (ert-deftest svg-margin/cell-area-nil-without-help-or-action ()
   (should-not (svg-margin--cell-area '(:shape dot) 0 10 14 100 'left 0)))
 
+(ert-deftest svg-margin/cell-area-id-stable-across-renders ()
+  "The same cell reuses its area-id symbol across renders.
+A fresh symbol per render would make the composite image never `equal' to the
+prior render's, so the image cache would retain a copy per render (a leak).
+Within one render generation the memo returns the same symbol; across a
+`svg-margin--area-rotate' a surviving cell keeps it (reused from the prior
+generation)."
+  (with-temp-buffer
+    (let ((mk (lambda () (nth 1 (svg-margin--cell-area
+                                 '(:help "hi") 0 10 14 100 'left 0)))))
+      (svg-margin--area-rotate)
+      (let ((a (funcall mk)) (b (funcall mk)))
+        (should (eq a b))                 ; same generation
+        (svg-margin--area-rotate)         ; next render, cell still present
+        (should (eq a (funcall mk)))))))  ; symbol survives -> cache hit
+
+(ert-deftest svg-margin/cell-area-id-is-uninterned-symbol ()
+  "An area id is a symbol (Emacs composes [ID mouse-1] click events from it)
+that is not interned in the global obarray (so it can be garbage-collected)."
+  (with-temp-buffer
+    (svg-margin--area-rotate)
+    (let ((a (nth 1 (svg-margin--cell-area '(:help "hi") 0 10 14 100 'left 0))))
+      (should (symbolp a))
+      (should-not (intern-soft (symbol-name a) obarray)))))
+
+(ert-deftest svg-margin/cell-area-id-distinct-per-cell ()
+  "Distinct cells get distinct area ids, so hover tracking keeps them apart."
+  (with-temp-buffer
+    (svg-margin--area-rotate)
+    (let ((a (nth 1 (svg-margin--cell-area '(:help "hi") 0 10 14 100 'left 0)))
+          (b (nth 1 (svg-margin--cell-area '(:help "hi") 0 10 14 200 'left 0))))
+      (should-not (eq a b)))))
+
+(ert-deftest svg-margin/area-ids-bounded-under-position-churn ()
+  "Area ids do not accumulate as cell positions change across renders.
+Each render only the current and previous generations are retained, so a
+session that keeps minting new positions (text inserted/deleted above the
+indicators, a growing file) stays bounded rather than leaking a symbol per
+position ever seen."
+  (with-temp-buffer
+    ;; Render 100 generations, each at a fresh, never-repeating position.
+    (dotimes (i 100)
+      (svg-margin--area-rotate)
+      (svg-margin--cell-area '(:help "hi") 0 10 14 (+ 1000 i) 'left 0))
+    ;; Only the last two generations' tables are live; each holds one cell.
+    (should (<= (hash-table-count svg-margin--area-syms) 1))
+    (should (<= (hash-table-count (or svg-margin--area-syms-prev
+                                      (make-hash-table)))
+                1))))
+
 (ert-deftest svg-margin/hover-color-is-string ()
   "The hover background resolves to a colour string (hex in a GUI frame)."
   (should (stringp (svg-margin--hover-color))))
