@@ -815,11 +815,16 @@ debounced re-render.")
   "Re-render all svg-margin indicators in BUFFER (default current).
 A no-op when the current `svg-margin-renderer' cannot draw on this frame -- the
 `svg' renderer needs a graphical one, while `text' also renders in a terminal
-\(see `svg-margin--renderer-usable-p')."
+\(see `svg-margin--renderer-usable-p') -- or when BUFFER has no live window to
+draw into at all: a provider sweep (e.g. `svg-margin-refresh-all') reaches
+every `svg-margin-mode' buffer, including ones with no window on any frame, and
+there is nothing to show them in.  A later `window-configuration-change-hook'
+firing when the buffer IS displayed (see `svg-margin--window-config') triggers
+a fresh render then, so nothing is missed -- this only skips wasted work."
   (let ((buffer (or buffer (current-buffer))))
     (when (and (buffer-live-p buffer) (svg-margin--renderer-usable-p))
       (with-current-buffer buffer
-        (when (bound-and-true-p svg-margin-mode)
+        (when (and (bound-and-true-p svg-margin-mode) (svg-margin--windows))
           ;; Widen so providers see -- and `:line'/`:pos' resolve against -- the
           ;; whole buffer (absolute positions); overlays outside a narrowing
           ;; simply will not display.
@@ -832,19 +837,16 @@ A no-op when the current `svg-margin-renderer' cannot draw on this frame -- the
             (svg-margin--area-rotate)
             ;; Size cells from the DISPLAYING WINDOW's font rather than the
             ;; frame's canonical font, so indicators track `text-scale-mode' (a
-            ;; buffer-local face remap the frame metrics do not see); fall back
-            ;; to the selected frame when the buffer is off-screen.
+            ;; buffer-local face remap the frame metrics do not see).  The
+            ;; guard above guarantees at least one window here.
             (let* ((win (car (svg-margin--windows)))
-                   (frame (if win (window-frame win) (selected-frame)))
-                   (fcw (max 1 (frame-char-width frame)))
-                   (cw (* svg-margin-column-width
-                          (if win (window-font-width win) fcw)))
-                   (lh (max 1 (if win (window-font-height win)
-                                (default-line-height))))
+                   (fcw (max 1 (frame-char-width (window-frame win))))
+                   (cw (* svg-margin-column-width (window-font-width win)))
+                   (lh (max 1 (window-font-height win)))
                    ;; Margins are reserved in frame-char-width units, which do
                    ;; not scale with text-scale; widen the reservation by the
                    ;; same factor so the larger image is not clipped.
-                   (scale (if win (/ (float (window-font-width win)) fcw) 1.0))
+                   (scale (/ (float (window-font-width win)) fcw))
                    ;; The compositor (svg-margin-core) turns the collected
                    ;; indicators into a renderer-independent layout: per-line
                    ;; column assignments plus each side's reserved width (never

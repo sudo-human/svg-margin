@@ -504,6 +504,20 @@ position ever seen."
 (ert-deftest svg-margin/global-mode-defined ()
   (should (fboundp 'global-svg-margin-mode)))
 
+(ert-deftest svg-margin/render-skips-when-no-window ()
+  "`svg-margin--render' does no work for a buffer with no live window.
+A buffer with `svg-margin-mode' on but not displayed anywhere (e.g. an
+unopened file re-rendered by a global sweep) must not pay the collect/compose/
+draw cost -- it has no margin to show it in."
+  (with-temp-buffer
+    (let ((svg-margin-renderer 'text)
+          (svg-margin--providers nil))
+      (svg-margin-register-provider 'p (lambda (_b) (list (list :line 1 :shape 'dot))))
+      (insert "one\n")
+      (svg-margin-mode 1)
+      (should-not svg-margin--overlays)
+      (svg-margin-mode -1))))
+
 (ert-deftest svg-margin/clear-deletes-orphans ()
   "Overlays the bookkeeping list lost track of are still deleted.
 `kill-all-local-variables' (major-mode change, `revert-buffer') wipes the
