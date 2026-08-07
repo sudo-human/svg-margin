@@ -518,6 +518,43 @@ draw cost -- it has no margin to show it in."
       (should-not svg-margin--overlays)
       (svg-margin-mode -1))))
 
+(ert-deftest svg-margin/render-only-places-visible-lines ()
+  "`svg-margin--render' draws cells only for lines the window shows.
+Each cell costs an SVG build plus `create-image', so a buffer whose lines
+nearly all carry an indicator (a big diff, a new file) would otherwise pay
+that for thousands of lines on every render while a window shows only tens."
+  ;; A batch frame reports the whole buffer as visible (`window-end' is
+  ;; `point-max' however tall the buffer), so the viewport can only be
+  ;; exercised on a real frame.
+  (skip-unless (display-graphic-p))
+  (let ((buf (get-buffer-create "*svg-margin-visible-test*")))
+    (unwind-protect
+        (with-current-buffer buf
+          (dotimes (i 500) (insert (format "line %d\n" i)))
+          (let ((svg-margin-renderer 'text)
+                (svg-margin--providers nil))
+            (svg-margin-register-provider 'p
+              (lambda (_b)
+                (let (inds)
+                  (save-excursion
+                    (goto-char (point-min))
+                    (while (not (eobp))
+                      (push (list :pos (point) :shape 'dot) inds)
+                      (forward-line 1)))
+                  inds)))
+            (let ((win (display-buffer buf)))
+              (set-window-buffer win buf)
+              (with-selected-window win
+                (goto-char (point-min))
+                (svg-margin-mode 1)
+                (redisplay t)
+                (svg-margin--render buf)
+                ;; A window shows tens of lines, not 500.
+                (should (> (length svg-margin--overlays) 0))
+                (should (< (length svg-margin--overlays) 200))))
+            (svg-margin-mode -1)))
+      (kill-buffer buf))))
+
 (ert-deftest svg-margin/clear-deletes-orphans ()
   "Overlays the bookkeeping list lost track of are still deleted.
 `kill-all-local-variables' (major-mode change, `revert-buffer') wipes the

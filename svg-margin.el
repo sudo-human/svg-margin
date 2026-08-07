@@ -804,6 +804,28 @@ match so the change shows immediately."
 ;;;; Render
 ;; ----------------------------------------------------------------
 
+(defun svg-margin--visible-spans ()
+  "Return ((START . END) ...) buffer regions the current buffer's windows show.
+One span per window in `svg-margin--windows', so a buffer displayed in several
+windows scrolled to different places yields a span for each.  `window-end' is
+called with UPDATE so the bounds reflect the current scroll position rather
+than the last redisplay's."
+  (delq nil
+        (mapcar (lambda (win)
+                  (let ((start (window-start win))
+                        (end (window-end win t)))
+                    (and start end (cons start end))))
+                (svg-margin--windows))))
+
+(defun svg-margin--pos-visible-p (pos spans)
+  "Non-nil when POS falls inside one of SPANS.
+With SPANS nil -- no window reported bounds -- everything counts as visible, so
+a caller that cannot determine the viewport still renders rather than blanking
+the margin."
+  (or (null spans)
+      (cl-some (lambda (span) (and (>= pos (car span)) (<= pos (cdr span))))
+               spans)))
+
 (defvar-local svg-margin--last-cols nil
   "Cons (LEFT . RIGHT) reserved columns from this buffer's last render.
 Applied synchronously when the buffer is (re)displayed (see
@@ -856,16 +878,27 @@ a fresh render then, so nothing is missed -- this only skips wasted work."
                             :min-left svg-margin-min-left-columns
                             :min-right svg-margin-min-right-columns))
                    (max-left (plist-get layout :left))
-                   (max-right (plist-get layout :right)))
+                   (max-right (plist-get layout :right))
+                   ;; Only lines a window actually shows are drawn.  Each cell
+                   ;; costs an SVG build plus `create-image' -- ~0.4ms -- which
+                   ;; a buffer whose lines nearly all carry an indicator (a
+                   ;; large diff, a newly added file) would otherwise pay
+                   ;; thousands of times per render, for a window showing tens.
+                   ;; NB the reserved WIDTH above is still computed from the
+                   ;; whole buffer's layout, so it does not change as different
+                   ;; lines scroll into view and the text never shifts
+                   ;; sideways.
+                   (spans (svg-margin--visible-spans)))
               ;; Place each line filling its side's reserved width, so
               ;; indicators align to the text regardless of per-line variation.
               ;; A background-only line still gets a cell (it paints the width
               ;; others reserve) but contributes no width of its own.
               (dolist (c (plist-get layout :lines))
                 (cl-destructuring-bind (pos side packed) c
-                  (svg-margin--place pos side packed
-                                     (if (eq side 'left) max-left max-right)
-                                     cw lh)))
+                  (when (svg-margin--pos-visible-p pos spans)
+                    (svg-margin--place pos side packed
+                                       (if (eq side 'left) max-left max-right)
+                                       cw lh))))
               (setq svg-margin--last-cols (cons max-left max-right)
                     svg-margin--last-scale scale)
               (svg-margin--apply-margins max-left max-right)
@@ -937,6 +970,16 @@ render) stops the margin -- and the buffer text -- from shifting when the buffer
 is freshly displayed in a window."
   (svg-margin--apply-cached-margins)
   (svg-margin--schedule))
+
+(defun svg-margin--window-scroll (window _start)
+  "Schedule a re-render of WINDOW's buffer after it scrolls.
+Only the lines a window shows are drawn (see `svg-margin--render'), so newly
+scrolled-in lines have no cells until the next render.
+`window-configuration-change-hook' does not fire for plain scrolling, hence
+this separate `window-scroll-functions' entry.  The render is debounced, so a
+held-down scroll key coalesces into one."
+  (when (window-live-p window)
+    (svg-margin--schedule (window-buffer window))))
 
 ;;;; Public commands + mode
 ;; ----------------------------------------------------------------
@@ -1013,6 +1056,9 @@ which works in terminals too."
           (message "svg-margin-mode: the `svg' renderer needs a graphical frame; set `svg-margin-renderer' to `text' for terminals"))
         (add-hook 'after-change-functions #'svg-margin--after-change nil t)
         (add-hook 'window-configuration-change-hook #'svg-margin--window-config nil t)
+        ;; Only visible lines are drawn, so scrolling must repaint; plain
+        ;; scrolling does not run `window-configuration-change-hook'.
+        (add-hook 'window-scroll-functions #'svg-margin--window-scroll nil t)
         ;; A major-mode change kills the buffer-local state (including the
         ;; mode itself) WITHOUT running the mode-off body, but the overlays
         ;; survive -- delete them while they are still tracked, or they
@@ -1026,6 +1072,7 @@ which works in terminals too."
         (svg-margin--render (current-buffer)))
     (remove-hook 'after-change-functions #'svg-margin--after-change t)
     (remove-hook 'window-configuration-change-hook #'svg-margin--window-config t)
+    (remove-hook 'window-scroll-functions #'svg-margin--window-scroll t)
     (remove-hook 'change-major-mode-hook #'svg-margin--clear t)
     (remove-hook 'text-scale-mode-hook #'svg-margin--text-scale t)
     (when (timerp svg-margin--timer) (cancel-timer svg-margin--timer))
